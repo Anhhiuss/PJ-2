@@ -105,17 +105,16 @@
           <section class="card camera-card">
             <div class="card-head">
               <div>
-                <h2>Camera Trực Tiếp</h2>
-                <div class="card-sub">YOLOv8 · 320 px</div>
+                <h2>Ảnh Mục Tiêu</h2>
+                <div class="card-sub">Chụp ảnh mục tiêu và lưu lại</div>
               </div>
-              <span class="badge badge-live">● TRỰC TIẾP</span>
+              <span class="badge badge-live">● ẢNH</span>
             </div>
-            <div class="camera-frame">
-              <img id="video-feed" src="/video_feed" alt="Live Stream" />
-              <div class="cam-overlay hidden" id="weed-alert">
-                🎯Đã khóa mục tiêu
+            <div class="camera-frame" id="capture-frame">
+              <img id="capture-feed" alt="Target Snapshot" style="display: none;" />
+              <div class="capture-placeholder" id="capture-placeholder">
+                Chưa có ảnh mục tiêu được lưu. Hệ thống sẽ lưu ảnh khi phát hiện cây trồng.
               </div>
-              <div class="cam-crosshair"></div>
             </div>
           </section>
 
@@ -509,7 +508,7 @@
               return;
             }
             const mx = Math.max(...h.map((x) => x.area_px));
-            c.innerHTML = `<div class="grow-chart">${h
+            const bars = h
               .map(
                 (x) => `
       <div class="grow-bar-wrap">
@@ -517,14 +516,50 @@
         <span>${x.time.slice(-8, -3)}</span>
       </div>`,
               )
-              .join("")}</div>
-      <div class="chart-sum">${h.length} lần đo · Cao nhất ${mx.toLocaleString()} px²</div>`;
+              .join("");
+            const historyCards = h
+              .map((x, idx) => {
+                const imageBlock = x.image_name
+                  ? `<img src="/api/plants/${p.id}/history/${idx}/image?t=${Date.now()}" alt="Lịch sử ${idx + 1}" />`
+                  : '<div class="history-noimg">Không có ảnh</div>';
+                return `
+      <div class="history-record">
+        <div class="history-thumb">${imageBlock}</div>
+        <div class="history-meta">
+          <span>${x.time.slice(-8, -3)}</span>
+          <strong>${x.area_px.toLocaleString()} px²</strong>
+          <span class="history-stage">${x.stage}</span>
+        </div>
+      </div>`;
+              })
+              .join("");
+
+            c.innerHTML = `
+      <div class="grow-chart">${bars}</div>
+      <div class="chart-sum">${h.length} lần đo · Cao nhất ${mx.toLocaleString()} px²</div>
+      <div class="growth-history-grid">${historyCards}</div>`;
           })
           .catch(() => {});
       }
 
       function closeModal() {
         document.getElementById("plant-modal").hidden = true;
+      }
+
+      function updateCapturePreview() {
+        const image = document.getElementById("capture-feed");
+        const placeholder = document.getElementById("capture-placeholder");
+        const target = currentPlants.find((p) => p.has_image && p.is_active);
+
+        if (target) {
+          image.src = `/api/plants/${target.id}/image?t=${Date.now()}`;
+          image.style.display = "block";
+          placeholder.style.display = "none";
+        } else {
+          image.removeAttribute("src");
+          image.style.display = "none";
+          placeholder.style.display = "flex";
+        }
       }
 
       async function triggerAiAnalyze() {
@@ -792,6 +827,7 @@
           document.getElementById("plant-count").textContent =
             pl.length + " cây";
           renderTable();
+          updateCapturePreview();
         } catch (e) {
           console.error(e);
         }

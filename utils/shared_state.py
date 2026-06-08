@@ -182,6 +182,7 @@ class SharedState:
 
     def get_plants(self) -> list[dict[str, Any]]:
         with self._lock:
+            now = time.time()
             return [
                 {
                     "id": p.plant_id,
@@ -192,6 +193,8 @@ class SharedState:
                     "stage": p.stage,
                     "health": p.health,
                     "has_image": bool(p.image_path and os.path.exists(p.image_path)),
+                    "is_active": (now - p.last_seen) < 5.0,
+                    "last_seen": p.last_seen,
                 }
                 for p in self._plants.values()
             ]
@@ -248,19 +251,29 @@ class SharedState:
         cv2.imwrite(path, crop_image, [cv2.IMWRITE_JPEG_QUALITY, 85])
         return path
 
+    def save_history_image(self, plant_id: int, crop_image: Any, timestamp: float | None = None) -> str:
+        ts = int(timestamp * 1000) if timestamp is not None else int(time.time() * 1000)
+        filename = f"plant_{plant_id}_history_{ts}.jpg"
+        path = os.path.join(CAPTURE_DIR, filename)
+        cv2.imwrite(path, crop_image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        return filename
+
     def get_plant_image_path(self, plant_id: int) -> str | None:
         path = os.path.join(CAPTURE_DIR, f"plant_{plant_id}_latest.jpg")
         return path if os.path.exists(path) else None
 
     # ---- Growth history ----
-    def add_growth_record(self, plant_id: int, area_px: float, stage: str) -> None:
+    def add_growth_record(self, plant_id: int, area_px: float, stage: str, image_name: str | None = None) -> None:
         with self._lock:
-            self._plant_history.setdefault(plant_id, []).append({
+            record = {
                 "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "timestamp": time.time(),
                 "area_px": int(area_px),
                 "stage": stage,
-            })
+            }
+            if image_name:
+                record["image_name"] = image_name
+            self._plant_history.setdefault(plant_id, []).append(record)
             if len(self._plant_history[plant_id]) > 100:
                 self._plant_history[plant_id] = self._plant_history[plant_id][-100:]
 

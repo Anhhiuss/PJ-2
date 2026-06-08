@@ -187,8 +187,8 @@ def run_system(
     show_window: bool = False,
     imgsz: int = 320,
     use_picam2: bool = False,
-    pan_gain: float = 0.06,
-    tilt_gain: float = 0.06,
+    pan_gain: float = 0.3,
+    tilt_gain: float = 0.3,
     laser_deadband_x: float = 25.0,
     laser_deadband_y: float = 25.0,
     stable_frames_required: int = 3,
@@ -300,7 +300,6 @@ def run_system(
     # GPIO
     if GPIO is not None and GPIO.getmode() is None:
         GPIO.setwarnings(False)
-        GPIO.setmode(GPIO.BOARD)
 
     # Khởi tạo Servo linh hoạt dựa trên cấu hình (PCA9685 vs Software PWM)
     use_pca9685 = dyn_settings.get("use_pca9685", True)
@@ -312,7 +311,7 @@ def run_system(
         servo = ServoController(ServoConfig(
             pan_pin=dyn_settings.get("servo_pan_pin", 17),
             tilt_pin=dyn_settings.get("servo_tilt_pin", 27),
-            use_board_mode=True
+            use_board_mode=False
         ))
         log.info(f"[MAIN] Khởi tạo Servo: Sử dụng GPIO trực tiếp (Pan BCM {dyn_settings.get('servo_pan_pin', 17)}, Tilt BCM {dyn_settings.get('servo_tilt_pin', 27)})")
 
@@ -342,6 +341,12 @@ def run_system(
     pan_angle = 90.0
     tilt_angle = 90.0
     servo.set_angle(pan=pan_angle, tilt=tilt_angle)
+    servo.set_angle(pan=20, tilt=90)
+    time.sleep(1)
+    servo.set_angle(pan=160, tilt=90)
+    time.sleep(1)
+    servo.set_angle(pan=90, tilt=90)
+    time.sleep(1)
     motor.forward()
 
     log.info(f"Offset: pan={offset_pan} tilt={offset_tilt} "
@@ -562,6 +567,13 @@ def run_system(
                             settle_until = max(settle_until, now + settle_sec + angle_change * 0.005)
 
                         pan_angle, tilt_angle = new_pan, new_tilt
+                        log.info(
+                            "SERVO pan=%.1f tilt=%.1f ex=%.1f ey=%.1f",
+                            pan_angle,
+                            tilt_angle,
+                            error_x,
+                            error_y,
+                        )
                         servo.set_angle(pan=pan_angle, tilt=tilt_angle)
 
                         # In static camera mode, alignment is guaranteed once the servo settles
@@ -585,6 +597,13 @@ def run_system(
                                                now + 0.1 + angle_change * 0.005)
 
                         pan_angle, tilt_angle = new_pan, new_tilt
+                        log.info(
+                            "SERVO pan=%.1f tilt=%.1f ex=%.1f ey=%.1f",
+                            pan_angle,
+                            tilt_angle,
+                            error_x,
+                            error_y,
+                        )
                         servo.set_angle(pan=pan_angle, tilt=tilt_angle)
 
                         aligned = (abs(error_x) < laser_deadband_x and
@@ -614,10 +633,18 @@ def run_system(
 
             elif sm_state == "FIRING":
                 motor.stop()
+                log.info(
+                    "FIRE pan=%.1f tilt=%.1f stable=%d",
+                    pan_angle,
+                    tilt_angle,
+                    stable_hits,
+                )
                 if not dry_run:
-                    laser.on()
-                    time.sleep(laser_pulse_ms / 1000.0)
-                    laser.off()
+                    for _ in range(5):
+                        laser.on()
+                        time.sleep(0.05)
+                        laser.off()
+                        time.sleep(0.05)
                 laser_fired_count += 1
                 shots_for_current_weed += 1
 
@@ -652,8 +679,8 @@ def run_system(
 
             # Servo recenter
             if (sm_state == "FORWARD" and weed_det is None
-                    and now - last_detection_time > 2.0
-                    and now - last_servo_reset > 5.0):
+                    and now - last_detection_time > 1.0
+                    and now - last_servo_reset > 2.0):
                 if abs(pan_angle - 90.0) > 5.0 or abs(tilt_angle - 90.0) > 5.0:
                     pan_angle, tilt_angle = 90.0, 90.0
                     servo.set_angle(pan=pan_angle, tilt=tilt_angle)
@@ -730,8 +757,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--show", action="store_true")
     p.add_argument("--picam2", action="store_true")
     p.add_argument("--class-id", type=int, default=1, dest="target_class_id")
-    p.add_argument("--pan-gain", type=float, default=0.06)
-    p.add_argument("--tilt-gain", type=float, default=0.06)
+    p.add_argument("--pan-gain", type=float, default=0.3)
+    p.add_argument("--tilt-gain", type=float, default=0.3)
     p.add_argument("--laser-deadband-x", type=float, default=25.0)
     p.add_argument("--laser-deadband-y", type=float, default=25.0)
     p.add_argument("--stable-frames", type=int, default=3)

@@ -1,0 +1,4 @@
+2026-06-08 09:53:24,852 [INFO] weed_laser: Loading model: models/best.pt
+2026-06-08 09:59:29,123 [WARNING] weed_laser: Signal 2 received → safe shutdown
+2026-06-08 09:59:29,125 [INFO] weed_laser: Interrupted by user
+2026-06-08 09:59:29,144 [INFO] weed_laser: Shutdown complete

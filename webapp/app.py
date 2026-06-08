@@ -3,7 +3,6 @@ Flask Web Dashboard cho Weed Detection System.
 
 Routes:
   GET  /                          - Dashboard HTML
-  GET  /video_feed                - MJPEG stream từ camera + bounding box
   GET  /api/stats                 - JSON thống kê
   GET  /api/plants                - JSON danh sách cây
   GET  /api/plants/<id>           - JSON chi tiết cây (kèm mô tả)
@@ -27,21 +26,7 @@ from utils.shared_state import CAPTURE_DIR, state
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 
-# MJPEG stream rate limit (FPS gửi cho browser)
-_MJPEG_FPS = 20
-_MJPEG_INTERVAL = 1.0 / _MJPEG_FPS
-
-# JPEG quality cho stream
-_STREAM_QUALITY = 70
-
 # ==================== HELPERS ====================
-
-def _placeholder_frame() -> np.ndarray:
-    """Placeholder khi chưa có frame từ camera."""
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
-    cv2.putText(img, "Waiting for camera...", (120, 250),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
-    return img
 
 def _no_image_placeholder() -> bytes:
     """JPEG bytes cho 'no image' (cây chưa được chụp)."""
@@ -51,49 +36,11 @@ def _no_image_placeholder() -> bytes:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
     return buf.tobytes() if ok else b""
 
-def _generate_frames():
-    """MJPEG stream: encode frame từ SharedState thành JPEG, có rate limit."""
-    last_send = 0.0
-    try:
-        while True:
-            now = time.monotonic()
-            # Rate limit cho browser
-            sleep_left = _MJPEG_INTERVAL - (now - last_send)
-            if sleep_left > 0:
-                time.sleep(sleep_left)
-            last_send = time.monotonic()
-
-            frame = state.get_frame()
-            if frame is None:
-                frame = _placeholder_frame()
-
-            ok, buf = cv2.imencode(
-                ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, _STREAM_QUALITY]
-            )
-            if not ok:
-                continue
-
-            yield (b"--frame\r\n"
-                   b"Content-Type: image/jpeg\r\n\r\n"
-                   + buf.tobytes() + b"\r\n")
-    except GeneratorExit:
-        # Client disconnect - bình thường
-        pass
-    except Exception as e:
-        print(f"[WEB] MJPEG stream error: {e}")
-
 # ==================== ROUTES ====================
 
 @app.route("/")
 def index():
     return render_template("index.html")
-
-@app.route("/video_feed")
-def video_feed():
-    return Response(
-        _generate_frames(),
-        mimetype="multipart/x-mixed-replace; boundary=frame",
-    )
 
 @app.route("/api/stats")
 def api_stats():
@@ -134,6 +81,31 @@ def api_plant_history(plant_id: int):
     """Trả về lịch sử tăng trưởng của cây."""
     resp = jsonify(state.get_plant_history(plant_id))
     resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/plants/<int:plant_id>/history/<int:record_index>/image")
+def api_plant_history_image(plant_id: int, record_index: int):
+    history = state.get_plant_history(plant_id)
+    if record_index < 0 or record_index >= len(history):
+        return jsonify({"error": "Record not found"}), 404
+
+    record = history[record_index]
+    image_name = record.get("image_name")
+    if not image_name:
+        resp = Response(_no_image_placeholder(), mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    image_filename = os.path.basename(image_name)
+    path = os.path.join(CAPTURE_DIR, image_filename)
+    if not os.path.exists(path):
+        resp = Response(_no_image_placeholder(), mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    resp = send_file(path, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

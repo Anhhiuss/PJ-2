@@ -53,6 +53,16 @@ def _safe_exit(signum, frame):
     raise KeyboardInterrupt
 
 def _fire_laser(laser: LaserController, pulse_sec: float, debug: bool = False) -> None:
+    # print("FIRE LASER")
+    # sys.stdout.flush()
+    # print("LASER OBJ =", laser)
+    # print("LASER PIN =", getattr(laser, "pin", None))
+    # print("LASER SIM =", getattr(laser, "simulate", None))
+    # laser.on()
+    # time.sleep(5)  
+    # laser.off() 
+    # print("LASER DONE")
+    # sys.stdout.flush() # 50ms ON
     """Bắn laser với hard cap + try/finally đảm bảo off()."""
     safe_sec = max(0.02, min(pulse_sec if pulse_sec > 0 else LASER_DEFAULT_PULSE,
                               LASER_MAX_PULSE_SEC))
@@ -62,14 +72,19 @@ def _fire_laser(laser: LaserController, pulse_sec: float, debug: bool = False) -
     if debug:
         log.info("[LASER] ON %dms", int(safe_sec * 1000))
     try:
-        if hasattr(laser, "pulse"):
-            laser.pulse(safe_sec)
-        else:
+        for i in range(5):
+            if debug:
+                log.info("[LASER] PULSE %d/5", i + 1)
+
             laser.on()
-            time.sleep(safe_sec)
+            time.sleep(0.05)   # 50ms ON
+
             laser.off()
+            time.sleep(0.05)   # 50ms OFF
+
     except Exception as e:
         log.error("Laser fire error: %s", e)
+
     finally:
         try:
             laser.off()
@@ -129,35 +144,73 @@ def run_system(args) -> int:
     # YOLO
     from ultralytics import YOLO
     log.info("Loading model: %s", args.model)
+    print("DEBUG 1")
+    sys.stdout.flush()
+
     model = YOLO(args.model)
+    print("DEBUG 2")
+    sys.stdout.flush()
+    log.info("Model loaded")
 
     # Camera
+    log.info("Opening camera")
     if args.picam2:
         from utils.camera_pi import open_camera as open_pi_camera
         cap = open_pi_camera(width=args.width, height=args.height)
     else:
-        cap = cv2.VideoCapture(args.camera)
+        cap = cv2.VideoCapture(f"/dev/video{args.camera}", cv2.CAP_V4L2)
+        log.info("Camera object created")
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+        log.info("Camera configured")
     if cap is None or (hasattr(cap, "isOpened") and not cap.isOpened()):
         log.error("Camera open FAIL")
         return 2
+    log.info("Camera opened OK")
+
+    ret, frame = cap.read()
+    log.info("Camera test read ret=%s frame=%s", ret, None if frame is None else frame.shape)
 
     # Hardware — dùng WIRING instance
+    log.info("Init laser")
+    import RPi.GPIO as GPIO
+
+    log.info("GPIO MODE BEFORE LASER = %s", GPIO.getmode())
     laser = LaserController(pin=WIRING.laser_pin)
+    log.info("Laser OK")
+    # log.info("TEST LASER")
+    # laser.on()
+    # time.sleep(3)
+    # laser.off()
+    # log.info("TEST LASER DONE")
     motor = None
     if not args.no_motor:
+        log.info("Init motor")
         motor = MotorL298N(MotorConfig(
             in3=WIRING.motor_in3_pin,
             in4=WIRING.motor_in4_pin,
         ))
+        log.info("Motor OK")
     servo = None
     if args.pca9685:
+        log.info("Init servo")
         servo = ServoControllerPCA9685(ServoKitConfig(
             pan_channel=WIRING.servo_pan_channel,
             tilt_channel=WIRING.servo_tilt_channel,
         ))
+        log.info("Servo OK")
         servo.set_angle(pan=90.0, tilt=90.0)
+        log.info("SERVO TEST")
+        servo.set_angle(pan=20, tilt=90)
+        time.sleep(2)
+
+        servo.set_angle(pan=160, tilt=90)
+        time.sleep(2)
+
+        servo.set_angle(pan=90, tilt=90)
+        time.sleep(2)
+
+        log.info("SERVO TEST DONE")
 
     _LASER_REF = laser
     _MOTOR_REF = motor
@@ -193,11 +246,15 @@ def run_system(args) -> int:
 
     frame_id = 0
     delay = 1.0 / max(1.0, args.fps)
-
+    log.info("Entering main loop")
     try:
         while True:
+            log.info("Before cap.read()")
             now_ts = time.monotonic()
             ok, frame = (cap.read() if hasattr(cap, "read") else (True, cap.capture()))
+            log.info("After cap.read() ok=%s frame=%s",
+                 ok,
+                 None if frame is None else frame.shape)
             if not ok or frame is None:
                 log.warning("Frame grab fail")
                 time.sleep(0.05)
@@ -208,14 +265,30 @@ def run_system(args) -> int:
             # Frame-skip: vẫn chạy SM cooldown nhưng skip inference
             run_inference = (frame_id % max(1, args.frame_skip) == 0)
             if run_inference:
+                log.info("Running Yolo")
                 results = model.predict(
                     frame, imgsz=args.imgsz, conf=args.conf, verbose=False
                 )
+                log.info("Yolo done")
+                if results and len(results):
+                    r = results[0]
+                    if r.boxes is not None:
+                        log.info("Raw boxes: %d", len(r.boxes))
+                        for b in r.boxes:
+                            cls = int(b.cls[0])
+                            conf = float(b.conf[0])
+                            log.info(
+                                "cls=%d name=%s conf=%.3f",
+                                cls,
+                                model.names[cls],
+                                conf
+                            )
                 dets = _parse_detections(
                     results, args.class_id, w, h,
                     args.min_area, args.max_area,
                     args.roi_top, args.roi_bottom,
                 )
+                log.info("Parsed %d detections", len(dets))
             else:
                 dets = []
 
@@ -228,6 +301,7 @@ def run_system(args) -> int:
                 )
 
             unshot = [d for d in dets if not _is_shot(d)]
+            log.info("Unshot target: %d", len(unshot))
 
             # Vote filtering
             vote_hits.append(1 if len(unshot) > 0 else 0)
@@ -253,10 +327,14 @@ def run_system(args) -> int:
                     err_x = sm_target["cx_norm"] - 0.5
                     err_y = sm_target["cy_norm"] - 0.5
                     pan_angle = max(20.0, min(160.0,
-                        90.0 - err_x * args.pan_gain * 180.0 + args.offset_pan))
+                        90.0 - err_x * args.pan_gain * 360.0 + args.offset_pan))
                     tilt_angle = max(20.0, min(160.0,
-                        90.0 + err_y * args.tilt_gain * 180.0 + args.offset_tilt))
+                        90.0 + err_y * args.tilt_gain * 360.0 + args.offset_tilt))
                     if servo is not None:
+                        log.info(
+                            "SERVO CMD pan=%.1f tilt=%.1f",
+                            pan_angle, tilt_angle
+                        )
                         servo.set_angle(pan=pan_angle, tilt=tilt_angle)
                     sm_settle_until = now_ts + args.settle
                     sm_state = "SETTLE"

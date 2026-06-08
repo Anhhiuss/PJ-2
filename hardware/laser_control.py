@@ -27,7 +27,7 @@ class LaserController:
         GPIO.setwarnings(False)
         current_mode = GPIO.getmode()
         if current_mode is None:
-            GPIO.setmode(GPIO.BOARD)
+            GPIO.setmode(GPIO.BCM)
         GPIO.setup(self.pin, GPIO.OUT)
         self.off()
 
