@@ -14,6 +14,8 @@ Sử dụng:
   result = analyzer.analyze_plant("captures/plant_1_latest.jpg")
 """
 from __future__ import annotations
+from dotenv import load_dotenv
+load_dotenv()
 
 import base64
 import json
@@ -56,7 +58,7 @@ class GeminiVisionAnalyzer:
     def __init__(
         self,
         api_key: str | None = None,
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
         rate_limit_sec: float = 5.0,
         cache_ttl_sec: float = 300.0,
     ) -> None:
@@ -232,6 +234,11 @@ class GeminiVisionAnalyzer:
             )
 
             if response and response.text:
+
+                print("\n========== GEMINI RESPONSE ==========")
+                print(response.text)
+                print("=====================================\n")
+
                 result = self._parse_response(response.text)
                 self._set_cache(cache_key, result)
                 log.info(

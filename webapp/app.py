@@ -127,6 +127,10 @@ def api_plant_analyze(plant_id: int):
 
         # Call Gemini analyzer (this has internal cache)
         result = analyzer.analyze_plant(image_path=image_path, plant_id=plant_id)
+        print("=" * 60)
+        print("GEMINI RESULT RAW:")
+        print(repr(result))
+        print("=" * 60)
         if result and any(result.values()):
             state.set_gemini_result(plant_id, result)
             state.update_plant_from_gemini(plant_id, result)
@@ -198,6 +202,44 @@ def health():
     """Health check cho monitoring/load balancer."""
     return jsonify({"status": "ok", "uptime_sec": state.get_stats().get("uptime_sec", 0)})
 
+@app.route("/api/latest-target")
+def api_latest_target():
+
+    try:
+        base_dir = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))
+        )
+
+        path = os.path.join(
+            base_dir,
+            "captures",
+            "latest_target.jpg"
+        )
+
+        print("PATH =", path)
+        print("EXISTS =", os.path.exists(path))
+
+        if not os.path.exists(path):
+            return Response(
+                _no_image_placeholder(),
+                mimetype="image/jpeg"
+            )
+
+        return send_file(path, mimetype="image/jpeg")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return str(e), 500
+
+@app.route("/api/analyze-latest", methods=["POST"])
+def api_analyze_latest():
+
+    print(">>>>>>>> API ANALYZE HIT <<<<<<<<")
+
+    return jsonify({
+        "debug": "ROUTE_OK"
+    })
 # ==================== MAIN ====================
 
 def start_web(host: str = "0.0.0.0", port: int = 5000,

@@ -35,6 +35,7 @@ from hardware.motor_l298n import MotorL298N, MotorConfig
 from hardware.servo_pca9685 import ServoControllerPCA9685, ServoKitConfig
 from hardware.wiring import WIRING
 from utils.coordinate_convert import CameraConfig, SERVO_ANGLE_MIN, SERVO_ANGLE_MAX
+from utils.green_detect import find_green_contours, find_best_contour, contour_to_detection
 from utils.shared_state import (
     PlantInfo, classify_health, classify_stage, generate_description, state,
 )
@@ -74,16 +75,14 @@ class MotorCommander:
         self._cmd: Optional[str] = None
 
     def forward(self) -> None:
-        if self._cmd != "forward":
-            self.motor.forward()
-            self._cmd = "forward"
-            self.log.debug("Motor: forward")
+        print(">>>> FORWARD CMD")
+        self.motor_raw.forward()
+        self._cmd = "forward"
 
     def stop(self) -> None:
-        if self._cmd != "stop":
-            self.motor.stop()
-            self._cmd = "stop"
-            self.log.debug("Motor: stop")
+        print(">>>> STOP CMD")
+        self.motor_raw.stop()
+        self._cmd = "stop"
 
 
 def _update_plant_tracker(
@@ -95,9 +94,14 @@ def _update_plant_tracker(
     for cls_id, _score, x1, y1, x2, y2 in detections:
         if cls_id == 0:
             current_crops.append({
-                "cx": (x1 + x2) / 2.0, "cy": (y1 + y2) / 2.0,
+                "cx": (x1 + x2) / 2.0,
+                "cy": (y1 + y2) / 2.0,
                 "area": (x2 - x1) * (y2 - y1),
-                "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "cls_id": cls_id,
             })
 
     matched_ids: set[int] = set()
@@ -153,13 +157,31 @@ def _update_plant_tracker(
             if x2i > x1i and y2i > y1i:
                 crop_img = frame[y1i:y2i, x1i:x2i]
                 image_path = state.save_plant_image(pid, crop_img)
+                try:
+                    from utils.gemini_vision import analyzer
+
+                    if analyzer.is_available:
+                        result = analyzer.analyze_plant(
+                            image_path=image_path,
+                            plant_id=pid,
+                        )
+
+                        if result:
+                            state.set_gemini_result(pid, result)
+                            state.update_plant_from_gemini(pid, result)
+
+                except Exception as e:
+                    print(f"[GEMINI] {e}")
             pinfo["image_captured"] = True
+            print(f"[UPSERT] pid={pid} area={area}")
         state.upsert_plant(PlantInfo(
             plant_id=pid, plant_type="Crop",
             area_px=area, height_px=h_px, width_px=w_px,
             stage=stage, health=health, last_seen=now,
             image_path=image_path, description=desc,
         ))
+        print("[UPSERT OK]", pid)
+        print("PLANT COUNT =", len(state.get_plants()))
         state.add_growth_record(pid, area, stage)
 
         if csv_logger is not None:
@@ -187,8 +209,8 @@ def run_system(
     show_window: bool = False,
     imgsz: int = 320,
     use_picam2: bool = False,
-    pan_gain: float = 0.3,
-    tilt_gain: float = 0.3,
+    pan_gain: float = 0.15,
+    tilt_gain: float = 0.15,
     laser_deadband_x: float = 25.0,
     laser_deadband_y: float = 25.0,
     stable_frames_required: int = 3,
@@ -210,6 +232,7 @@ def run_system(
     cam_height: float | None = None,
     servo_height: float | None = None,
     cam_tilt: float | None = None,
+    detect_mode: str = "yolo",
 ) -> None:
     log = setup_logging(log_file)
     log.info("=" * 60)
@@ -243,6 +266,7 @@ def run_system(
     offset_tilt = dyn_settings["offset_tilt"]
 
     log.info(f"Model: {model_path} | fps: {target_fps} | pulse: {laser_pulse_ms}ms")
+    log.info(f"Detect mode: {detect_mode}")
     
     # Khởi tạo CameraConfig cho tính toán góc servo
     camera_config = CameraConfig(
@@ -279,7 +303,9 @@ def run_system(
         except Exception as e:
             log.error(f"[MAIN] Lỗi khởi tạo Detection Frame Saver: {e}")
 
-    model = load_model(model_path)
+    model = None
+    if detect_mode == "yolo":
+        model = load_model(model_path)
 
     is_mock = False
     # Camera
@@ -340,14 +366,15 @@ def run_system(
 
     pan_angle = 90.0
     tilt_angle = 90.0
+    log.info("SERVO CMD pan=%.1f tilt=%.1f", pan_angle, tilt_angle)
     servo.set_angle(pan=pan_angle, tilt=tilt_angle)
-    servo.set_angle(pan=20, tilt=90)
-    time.sleep(1)
-    servo.set_angle(pan=160, tilt=90)
-    time.sleep(1)
-    servo.set_angle(pan=90, tilt=90)
-    time.sleep(1)
-    motor.forward()
+    # servo.set_angle(pan=20, tilt=90)
+    # time.sleep(1)
+    # servo.set_angle(pan=160, tilt=90)
+    # time.sleep(1)
+    # servo.set_angle(pan=90, tilt=90)
+    # time.sleep(1)
+    motor_raw.forward()
 
     log.info(f"Offset: pan={offset_pan} tilt={offset_tilt} "
              f"| Servo: {SERVO_ANGLE_MIN}-{SERVO_ANGLE_MAX}")
@@ -378,16 +405,25 @@ def run_system(
     settle_until = 0.0
     shots_for_current_weed = 0
     last_servo_reset = 0.0
+    firing_target_center = None
 
     laser_fired_count = 0
     weed_detected_total = 0
+    target_image_saved = False
     frame_count = 0
+    last_capture_center = None
+    CAPTURE_DISTANCE = 80
     fps_update_time = time.time()
     current_fps = 0.0
     plant_counter = 0
     plant_tracker: dict[int, dict] = {}
 
     log.info("System ready. Press ESC to quit.")
+    # motor_raw.forward()
+    # log.info("FORCE MOTOR FORWARD")
+    # time.sleep(5)
+    # motor_raw.stop()
+    # log.info("FORCE MOTOR STOP")
 
     try:
         while True:
@@ -413,24 +449,44 @@ def run_system(
                 frame, detections = cap.read_mock(sm_state, pan_angle, tilt_angle)
                 ret = True
             else:
+                log.info("BEFORE cap.read")
                 ret, frame = cap.read()
+                log.info("AFTER cap.read ret=%s frame_shape=%s", ret, None if frame is None else frame.shape)
                 if not ret or frame is None:
                     log.warning("Failed to read frame, retrying...")
                     time.sleep(0.1)
                     continue
 
-                results_list = model.predict(source=frame, conf=conf,
-                                             verbose=False, imgsz=imgsz)
-
                 detections = []
-                if results_list:
-                    boxes = results_list[0].boxes
-                    if boxes is not None and len(boxes) > 0:
-                        for box in boxes:
-                            cls_id = int(box.cls[0].item())
-                            score = float(box.conf[0].item())
-                            x1, y1, x2, y2 = box.xyxy[0].tolist()
-                            detections.append((cls_id, score, x1, y1, x2, y2))
+
+                if detect_mode == "yolo":
+                    log.info("BEFORE YOLO")
+                    results_list = model.predict(source=frame, conf=conf,
+                                                 verbose=False, imgsz=imgsz)
+                    log.info("AFTER YOLO")
+                    log.info("YOLO returned %d results", len(results_list))
+                    if results_list:
+                        boxes = results_list[0].boxes
+                        if boxes is not None and len(boxes) > 0:
+                            for box in boxes:
+                                cls_id = int(box.cls[0].item())
+                                score = float(box.conf[0].item())
+                                log.info("YOLO cls=%s name=%s conf=%.3f", cls_id, model.names.get(cls_id, "?"), score)
+                                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                                detections.append((cls_id, score, x1, y1, x2, y2))
+                
+                elif detect_mode == "green":
+                    # Green detection mode: HSV + contour scoring
+                    contours = find_green_contours(frame, min_area=5000)
+                    log.info("GREEN DETECT: found %d contours", len(contours))
+                    
+                    if contours:
+                        result = find_best_contour(contours, frame, use_solidity=True)
+                        if result is not None:
+                            best_contour, score = result
+                            detection = contour_to_detection(best_contour, class_id=1, confidence=0.95)
+                            detections.append(detection)
+                            log.info("GREEN DETECT: best_contour score=%.3f", score)
 
             orig_frame = frame.copy() if frame_saver is not None else None
             h, w = frame.shape[:2]
@@ -458,7 +514,11 @@ def run_system(
                     if dist < best_weed_dist:
                         best_weed_dist = dist
                         weed_det = (x1, y1, x2, y2, score)
-
+            log.info(
+                "crop_count=%d weed_found=%s",
+                crop_count,
+                weed_det is not None
+            )
             now = time.time()
 
             # State tracking
@@ -472,7 +532,7 @@ def run_system(
                 log.warning(f"State {sm_state} stuck {state_timeout_sec:.0f}s, "
                             f"force FORWARD")
                 laser.off()
-                motor.forward()
+                motor_raw.forward()
                 sm_state = "FORWARD"
                 stable_hits = 0
                 shots_for_current_weed = 0
@@ -527,16 +587,64 @@ def run_system(
 
             # ========== STATE MACHINE ==========
             if sm_state == "FORWARD":
-                motor.forward()                # ← no-op nếu đã forward
+                log.info("FORWARD weed=%s", weed_det is not None)
+                motor_raw.forward()                # ← no-op nếu đã forward
                 if weed_det is not None:
-                    motor.stop()
+                    log.info("TARGET FOUND -> STOPPED")
+                    motor_raw.stop()
                     last_detection_time = now
                     weed_detected_total += 1
                     shots_for_current_weed = 0
+                    target_image_saved = False
                     sm_state = "STOPPED"
+                    # try:
+                    #     Path("captures").mkdir(exist_ok=True)
+
+                    #     x1, y1, x2, y2, _ = weed_det
+
+                    #     target_img = frame[
+                    #         max(0, int(y1)):min(h, int(y2)),
+                    #         max(0, int(x1)):min(w, int(x2))
+                    #     ]
+
+                    #     if target_img.size > 0:
+                    #         cv2.imwrite(
+                    #             "captures/latest_target.jpg",
+                    #             target_img
+                    #         )
+                    #         log.info("TARGET IMAGE SAVED")
+
+                    # except Exception as e:
+                    #     log.warning(f"Save target image failed: {e}")
+                    # sm_state = "STOPPED"
 
             elif sm_state == "STOPPED":
-                motor.stop()                   # ← no-op nếu đã stop
+                motor_raw.stop()     
+                if weed_det is not None and not target_image_saved:
+                    try:
+                        Path("captures").mkdir(exist_ok=True)
+
+                        x1, y1, x2, y2, _ = weed_det
+
+                        target_img = frame[
+                            max(0, int(y1)):min(h, int(y2)),
+                            max(0, int(x1)):min(w, int(x2))
+                        ]
+
+                        if target_img.size > 0:
+                            cv2.imwrite(
+                                "captures/latest_target.jpg",
+                                target_img
+                            )
+
+                            log.info("TARGET IMAGE SAVED AFTER STOP")
+
+                            target_image_saved = True
+
+                    except Exception as e:
+                        log.warning(
+                            f"Save target image failed: {e}"
+                         )              # ← no-op nếu đã stop
                 if weed_det is not None:
                     last_detection_time = now
                     stable_hits = 0
@@ -546,7 +654,7 @@ def run_system(
                     sm_state = "FORWARD"
 
             elif sm_state == "TRACKING":
-                motor.stop()
+                motor_raw.stop()
                 if weed_det is not None:
                     last_detection_time = now
                     x1, y1, x2, y2, weed_conf = weed_det
@@ -574,6 +682,7 @@ def run_system(
                             error_x,
                             error_y,
                         )
+                        log.info("SERVO CMD pan=%.1f tilt=%.1f", pan_angle, tilt_angle)
                         servo.set_angle(pan=pan_angle, tilt=tilt_angle)
 
                         # In static camera mode, alignment is guaranteed once the servo settles
@@ -583,13 +692,16 @@ def run_system(
                             stable_hits = 0
 
                         if stable_hits >= stable_frames_required:
+                            firing_target_center = (weed_x / w, weed_y / h)
                             sm_state = "FIRING"
                     else:
                         # Closed-loop proportional tracking for camera mounted on the servo
+                        norm_err_x = (weed_x / w) - 0.5
+                        norm_err_y = (weed_y / h) - 0.5
                         new_pan = max(SERVO_ANGLE_MIN, min(SERVO_ANGLE_MAX,
-                            pan_angle + error_x * pan_gain + offset_pan))
+                            90.0 - norm_err_x * pan_gain * 360.0 + offset_pan))
                         new_tilt = max(SERVO_ANGLE_MIN, min(SERVO_ANGLE_MAX,
-                            tilt_angle + error_y * tilt_gain + offset_tilt))
+                            90.0 + norm_err_y * tilt_gain * 360.0 + offset_tilt))
 
                         angle_change = abs(new_pan - pan_angle) + abs(new_tilt - tilt_angle)
                         if angle_change > 5.0:
@@ -604,6 +716,7 @@ def run_system(
                             error_x,
                             error_y,
                         )
+                        log.info("SERVO CMD pan=%.1f tilt=%.1f", pan_angle, tilt_angle)
                         servo.set_angle(pan=pan_angle, tilt=tilt_angle)
 
                         aligned = (abs(error_x) < laser_deadband_x and
@@ -611,6 +724,7 @@ def run_system(
                         stable_hits = stable_hits + 1 if aligned else 0
 
                         if stable_hits >= stable_frames_required and now >= settle_until:
+                            firing_target_center = (weed_x / w, weed_y / h)
                             sm_state = "FIRING"
 
                     if show_window:
@@ -632,7 +746,31 @@ def run_system(
                         sm_state = "FORWARD"
 
             elif sm_state == "FIRING":
-                motor.stop()
+                if weed_det is None:
+                    log.info("Target lost before fire")
+                    firing_target_center = None
+                    sm_state = "FORWARD"
+                    continue
+
+                still_there = False
+                if firing_target_center is not None:
+                    cx = (weed_det[0] + weed_det[2]) / 2.0
+                    cy = (weed_det[1] + weed_det[3]) / 2.0
+                    cx_norm = cx / w
+                    cy_norm = cy / h
+                    if (abs(cx_norm - firing_target_center[0]) < 0.08 and
+                            abs(cy_norm - firing_target_center[1]) < 0.08):
+                        still_there = True
+                else:
+                    still_there = True
+
+                if not still_there:
+                    log.info("Target reverify failed before fire, returning to FORWARD")
+                    firing_target_center = None
+                    sm_state = "FORWARD"
+                    continue
+
+                motor_raw.stop()
                 log.info(
                     "FIRE pan=%.1f tilt=%.1f stable=%d",
                     pan_angle,
@@ -640,11 +778,16 @@ def run_system(
                     stable_hits,
                 )
                 if not dry_run:
-                    for _ in range(5):
-                        laser.on()
-                        time.sleep(0.05)
+                    log.info("LASER FIRE START")
+                    try:
+                        for _ in range(5):
+                            laser.on()
+                            time.sleep(0.05)
+                            laser.off()
+                            time.sleep(0.05)
+                    finally:
                         laser.off()
-                        time.sleep(0.05)
+                    log.info("LASER FIRE END")
                 laser_fired_count += 1
                 shots_for_current_weed += 1
 
@@ -657,25 +800,27 @@ def run_system(
                 cooldown_until = now + cooldown_sec
                 last_detection_time = now
                 stable_hits = 0
+                firing_target_center = None
                 sm_state = "COOLDOWN"
 
             elif sm_state == "COOLDOWN":
-                motor.stop()
+                motor_raw.stop()
                 laser.off()
-                if weed_det is not None:
-                    last_detection_time = now
+                    # if weed_det is not None:
+                    #     last_detection_time = now
                 if now >= cooldown_until:
-                    if shots_for_current_weed >= max_shots_per_weed:
-                        log.info(f"Max shots ({max_shots_per_weed}) reached")
-                        shots_for_current_weed = 0
-                        sm_state = "FORWARD"
-                    elif weed_det is not None:
-                        stable_hits = 0
-                        settle_until = now + settle_sec
-                        sm_state = "TRACKING"
-                    else:
-                        shots_for_current_weed = 0
-                        sm_state = "FORWARD"
+                    # if shots_for_current_weed >= max_shots_per_weed:
+                        # log.info(f"Max shots ({max_shots_per_weed}) reached")
+                    shots_for_current_weed = 0
+                    motor_raw.forward()
+                    sm_state = "FORWARD"
+                    # elif weed_det is not None:
+                    #     stable_hits = 0
+                    #     settle_until = now + settle_sec
+                    #     sm_state = "TRACKING"
+                    # else:
+                    #     shots_for_current_weed = 0
+                    #     sm_state = "FORWARD"
 
             # Servo recenter
             if (sm_state == "FORWARD" and weed_det is None
@@ -683,6 +828,7 @@ def run_system(
                     and now - last_servo_reset > 2.0):
                 if abs(pan_angle - 90.0) > 5.0 or abs(tilt_angle - 90.0) > 5.0:
                     pan_angle, tilt_angle = 90.0, 90.0
+                    log.info("SERVO CMD pan=%.1f tilt=%.1f", pan_angle, tilt_angle)
                     servo.set_angle(pan=pan_angle, tilt=tilt_angle)
                     last_servo_reset = now
 
@@ -720,7 +866,7 @@ def run_system(
         except Exception:
             pass
         try:
-            motor.stop()
+            motor_raw.stop()
         except Exception:
             pass
         try:
@@ -757,8 +903,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--show", action="store_true")
     p.add_argument("--picam2", action="store_true")
     p.add_argument("--class-id", type=int, default=1, dest="target_class_id")
-    p.add_argument("--pan-gain", type=float, default=0.3)
-    p.add_argument("--tilt-gain", type=float, default=0.3)
+    p.add_argument("--pan-gain", type=float, default=0.6)
+    p.add_argument("--tilt-gain", type=float, default=0.6)
     p.add_argument("--laser-deadband-x", type=float, default=25.0)
     p.add_argument("--laser-deadband-y", type=float, default=25.0)
     p.add_argument("--stable-frames", type=int, default=3)
@@ -789,6 +935,8 @@ def parse_args() -> argparse.Namespace:
                    help="Độ cao của servo xoay laser (cm)")
     p.add_argument("--cam-tilt", type=float, default=None,
                    help="Góc chếch/cúi của camera so với phương ngang (độ)")
+    p.add_argument("--detect-mode", type=str, default="yolo", choices=["yolo", "green"],
+                   help="Detection mode: yolo (YOLO model) or green (HSV + contour scoring)")
     return p.parse_args()
 
 
@@ -826,4 +974,5 @@ if __name__ == "__main__":
         cam_height=args.cam_height,
         servo_height=args.servo_height,
         cam_tilt=args.cam_tilt,
+        detect_mode=args.detect_mode,
     )

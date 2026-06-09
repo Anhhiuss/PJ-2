@@ -50,6 +50,10 @@ class MotorL298N:
         self.stop()
 
     def _write(self, in3: bool, in4: bool) -> None:
+        # print(
+        #     f"GPIO WRITE: IN3={self.cfg.in3}:{in3} "
+        #     f"IN4={self.cfg.in4}:{in4}"
+        # )
         if self.simulate:
             print(f"[MOTOR] IN3={int(in3)} IN4={int(in4)}")
             return

@@ -549,17 +549,18 @@
       function updateCapturePreview() {
         const image = document.getElementById("capture-feed");
         const placeholder = document.getElementById("capture-placeholder");
-        const target = currentPlants.find((p) => p.has_image && p.is_active);
 
-        if (target) {
-          image.src = `/api/plants/${target.id}/image?t=${Date.now()}`;
-          image.style.display = "block";
-          placeholder.style.display = "none";
-        } else {
-          image.removeAttribute("src");
-          image.style.display = "none";
-          placeholder.style.display = "flex";
-        }
+        image.onload = () => {
+            image.style.display = "block";
+            placeholder.style.display = "none";
+        };
+
+        image.onerror = () => {
+            image.style.display = "none";
+            placeholder.style.display = "flex";
+        };
+
+        image.src = "/api/latest-target?t=" + Date.now();
       }
 
       async function triggerAiAnalyze() {

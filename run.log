@@ -1,0 +1,9 @@
+13:34:13 [INFO] ============================================================
+13:34:13 [INFO] Weed Detection System starting...
+13:34:13 [INFO] Model: models/best.pt | fps: 10.0 | pulse: 200ms
+13:34:13 [INFO] [MAIN] Cấu hình Camera: Static=True, CamHeight=9.0cm, ServoHeight=9.5cm, Tilt=28.0°, InvertPan=False, InvertTilt=False
+13:34:13 [INFO] 🔍 DRY-RUN MODE: laser sẽ KHÔNG bắn thật, chỉ vẽ aim point
+13:34:13 [INFO] Opening camera (picam2=False, index=0) ...
+13:34:13 [INFO] [MAIN] Khởi tạo Servo: Sử dụng PCA9685 (I2C)
+13:34:13 [INFO] Offset: pan=0.0 tilt=0.0 | Servo: 20.0-160.0
+13:34:13 [INFO] System ready. Press ESC to quit.

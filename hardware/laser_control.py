@@ -28,6 +28,10 @@ class LaserController:
         current_mode = GPIO.getmode()
         if current_mode is None:
             GPIO.setmode(GPIO.BCM)
+        elif current_mode != GPIO.BCM:
+            raise RuntimeError(
+                f"GPIO mode mismatch: expected BCM, got {current_mode}"
+            )
         GPIO.setup(self.pin, GPIO.OUT)
         self.off()
 

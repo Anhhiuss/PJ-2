@@ -87,7 +87,7 @@ def open_camera(
         return _Picam2Capture(picam2)
 
     if os.name == "posix":
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
+        cap = cv2.VideoCapture(camera_index)
     else:
         cap = cv2.VideoCapture(camera_index)
     if not cap.isOpened():

@@ -19,11 +19,11 @@ class WiringConfig:
     laser_pin: int = 23
 
     # L298N on Raspberry Pi physical pin numbering
-    motor_in3_pin: int = 32
-    motor_in4_pin: int = 33
+    motor_in3_pin: int = 12
+    motor_in4_pin: int = 13
 
     # GPIO numbering mode for L298N/laser
-    use_board_numbering: bool = True
+    use_board_numbering: bool = False
 
 
 WIRING = WiringConfig()
