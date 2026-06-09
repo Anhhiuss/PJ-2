@@ -30,3 +30,6 @@ logs/
 captures/
 config/settings.json
 
+
+.env
+.env
