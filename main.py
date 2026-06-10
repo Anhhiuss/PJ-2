@@ -156,7 +156,7 @@ def _update_plant_tracker(
             x2i, y2i = min(w, int(pinfo["x2"])), min(h, int(pinfo["y2"]))
             if x2i > x1i and y2i > y1i:
                 crop_img = frame[y1i:y2i, x1i:x2i]
-                image_path = state.save_plant_image(pid, crop_img)
+                # image_path = state.save_plant_image(pid, crop_img)
                 try:
                     from utils.gemini_vision import analyzer
 
@@ -174,15 +174,15 @@ def _update_plant_tracker(
                     print(f"[GEMINI] {e}")
             pinfo["image_captured"] = True
             print(f"[UPSERT] pid={pid} area={area}")
-        state.upsert_plant(PlantInfo(
-            plant_id=pid, plant_type="Crop",
-            area_px=area, height_px=h_px, width_px=w_px,
-            stage=stage, health=health, last_seen=now,
-            image_path=image_path, description=desc,
-        ))
+        # state.upsert_plant(PlantInfo(
+        #     plant_id=pid, plant_type="Crop",
+        #     area_px=area, height_px=h_px, width_px=w_px,
+        #     stage=stage, health=health, last_seen=now,
+        #     image_path=image_path, description=desc,
+        # ))
         print("[UPSERT OK]", pid)
         print("PLANT COUNT =", len(state.get_plants()))
-        state.add_growth_record(pid, area, stage)
+        # state.add_growth_record(pid, area, stage)
 
         if csv_logger is not None:
             gemini_res = state.get_gemini_result(pid) or {}
@@ -546,9 +546,9 @@ def run_system(
 
             # Web dashboard update & detection logging/saving
             if enable_web or frame_saver is not None:
-                plant_counter = _update_plant_tracker(
-                    detections, plant_tracker, plant_counter, frame, w, h, now, csv_logger
-                )
+                # plant_counter = _update_plant_tracker(
+                #     detections, plant_tracker, plant_counter, frame, w, h, now, csv_logger
+                # )
                 state.update_stats(
                     weed_detected=weed_detected_total,
                     crop_detected=len(plant_tracker),
